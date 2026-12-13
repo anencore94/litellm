@@ -2417,36 +2417,44 @@ class RustEndpoints:
 
     # -- completions, priority and prompt management ----------------------------------------
 
-    def _drops_params(self, model: str, kwargs: Mapping[str, object]) -> bool:
+    def _deployment_litellm_params(self, model: str, kwargs: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
         from litellm.litellm_core_utils.routing_common_utils import get_request_team_id
-        from litellm.router_utils.request_priority import request_drops_params
 
-        def deployment_params() -> tuple[Mapping[str, object], ...]:
-            names: Final = {as_dict(r).get("model_name") for r in self._core.handle.deployments()}
-            pinned: Final = (
-                self._core.handle.deployment(model) if model not in names and isinstance(model, str) else None  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller's value, typed for the common case
+        names: Final = {as_dict(r).get("model_name") for r in self._core.handle.deployments()}
+        pinned: Final = (
+            self._core.handle.deployment(model) if model not in names and isinstance(model, str) else None  # pyright: ignore[reportUnnecessaryIsInstance]  # a caller's value, typed for the common case
+        )
+        if pinned is not None:
+            return (as_dict(as_dict(pinned).get("litellm_params")),)
+        candidates: Final = (
+            tuple(
+                as_dict(r)
+                for r in self._core.handle.deployments()
+                if as_dict(as_dict(r).get("litellm_params")).get("model") == model
             )
-            if pinned is not None:
-                return (as_dict(as_dict(pinned).get("litellm_params")),)
-            if kwargs.get("specific_deployment") is True:
-                candidates = [  # rebind-ok: rebound as the Python router rebinds it
-                    as_dict(r)
-                    for r in self._core.handle.deployments()
-                    if as_dict(as_dict(r).get("litellm_params")).get("model") == model
-                ]
-            else:
-                # `_core_get_model_list`: an alias's target, a routing group's members and a
-                # wildcard's deployments list here too.
-                candidates = [  # rebind-ok: rebound as the Python router rebinds it
-                    as_dict(record)
-                    for record in self._core.registry().deployments(model, team_id=get_request_team_id(kwargs)) or ()
-                ]
-            return tuple(as_dict(candidate.get("litellm_params")) for candidate in candidates)
+            if kwargs.get("specific_deployment") is True
+            else tuple(
+                as_dict(record)
+                for record in self._core.registry().deployments(model, team_id=get_request_team_id(kwargs)) or ()
+            )
+        )
+        return tuple(as_dict(candidate.get("litellm_params")) for candidate in candidates)
+
+    def _drops_params(self, model: str, kwargs: Mapping[str, object]) -> bool:
+        from litellm.router_utils.request_priority import request_drops_params
 
         return request_drops_params(
             kwargs,
             self._core.resolved.default_litellm_params,
-            deployment_params(),
+            self._deployment_litellm_params(model, kwargs),
+        )
+
+    def _passthrough_client_priority(self, model: str, kwargs: Mapping[str, object]) -> bool:
+        if self._core.resolved.default_litellm_params.get("passthrough_client_priority") is True:
+            return True
+        return any(
+            params.get("passthrough_client_priority") is True
+            for params in self._deployment_litellm_params(model, kwargs)
         )
 
     def _split_priority(
@@ -2455,6 +2463,12 @@ class RustEndpoints:
         """`_core_split_request_priority`."""
         from litellm.router_utils.request_priority import InvalidPriority, priority_error, resolve_request_priority
 
+        if self._passthrough_client_priority(model=model, kwargs=kwargs):
+            requested: Final = kwargs.get("priority")
+            queued: Final = (
+                requested if isinstance(requested, int) and not isinstance(requested, bool) else self._default_priority
+            )
+            return queued, dict(kwargs)
         priority: Final = resolve_request_priority(
             requested=kwargs.get("priority"),
             default_priority=self._default_priority,

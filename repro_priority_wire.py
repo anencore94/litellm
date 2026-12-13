@@ -48,6 +48,12 @@ async def main() -> None:
         "router  priority=5 + extra_body.priority=5": lambda: _router().acompletion(
             model="qa", messages=MESSAGES, priority=5, extra_body={"priority": 5}
         ),
+        "router  passthrough_client_priority + priority=5": lambda: _router(passthrough_client_priority=True).acompletion(
+            model="qa", messages=MESSAGES, priority=5
+        ),
+        "router  passthrough_client_priority + priority='batch'": lambda: _router(
+            passthrough_client_priority=True
+        ).acompletion(model="qa", messages=MESSAGES, priority="batch"),
     }
 
     with respx.mock(assert_all_mocked=False) as mock:
@@ -60,7 +66,7 @@ async def main() -> None:
     print()
     print("vLLM reads `priority` only with --scheduling-policy priority (lower = sooner).")
     print("LiteLLM's scheduler reads the same field for its own queue, so on the router path")
-    print("the engine never receives it. extra_body is the only passthrough today.")
+    print("the engine never receives it. extra_body and `passthrough_client_priority` are the two ways through the router.")
 
 
 if __name__ == "__main__":
